@@ -76,13 +76,31 @@ window.EditorTools = (() => {
   function cssFontStack(fontFamily) {
     const f = (fontFamily || "Helvetica").trim();
     const low = f.toLowerCase();
-    if (low.includes("courier") || low.includes("mono") || low.includes("consola")) {
-      return `'${f}', 'Courier New', Courier, monospace`;
+    if (low.includes("calibri") || low.includes("carlito")) {
+      return `'Calibri', 'Carlito', 'Inter', Arial, sans-serif`;
     }
-    if (low.includes("times") || low.includes("georgia") || low.includes("cambria") || low.includes("serif") || low.includes("garamond")) {
-      return `'${f}', 'Times New Roman', Georgia, serif`;
+    if (low.includes("cambria") || low.includes("caladea")) {
+      return `'Cambria', 'Caladea', Georgia, serif`;
     }
-    return `'${f}', Arial, Helvetica, sans-serif`;
+    if (low.includes("arial") || low.includes("arimo")) {
+      return `'Arial', 'Arimo', Helvetica, sans-serif`;
+    }
+    if (low.includes("helvetica")) {
+      return `'Helvetica Neue', Helvetica, 'Arimo', Arial, sans-serif`;
+    }
+    if (low.includes("times") || low.includes("tinos")) {
+      return `'Times New Roman', 'Tinos', Georgia, serif`;
+    }
+    if (low.includes("courier") || low.includes("cousine") || low.includes("mono") || low.includes("consola")) {
+      return `'${f}', 'Courier New', 'Cousine', Courier, monospace`;
+    }
+    if (low.includes("georgia") || low.includes("serif") || low.includes("garamond") || low.includes("palatino")) {
+      return `'${f}', 'PT Serif', Georgia, 'Times New Roman', serif`;
+    }
+    if (low.includes("segoe") || low.includes("tahoma") || low.includes("verdana") || low.includes("trebuchet")) {
+      return `'${f}', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif`;
+    }
+    return `'${f}', 'Arimo', Arial, Helvetica, sans-serif`;
   }
 
   function positionFloatingMenu(menuEl, anchorEl) {
@@ -97,40 +115,86 @@ window.EditorTools = (() => {
     menuEl.style.top = `${top}px`;
   }
 
+  function drawSnapGuides(pageWrap, snapX, snapY, zoom) {
+    const gl = pageWrap?.querySelector(".guidesLayer");
+    if (!gl) return;
+    gl.querySelectorAll(".snap-guide-line").forEach((n) => n.remove());
+    if (snapX !== null) {
+      const v = document.createElement("div");
+      v.className = "snap-guide-line snap-v";
+      v.style.left = `${snapX * zoom}px`;
+      gl.appendChild(v);
+    }
+    if (snapY !== null) {
+      const h = document.createElement("div");
+      h.className = "snap-guide-line snap-h";
+      h.style.top = `${snapY * zoom}px`;
+      gl.appendChild(h);
+    }
+  }
+
+  function clearSnapGuides(pageWrap) {
+    pageWrap?.querySelectorAll(".guidesLayer .snap-guide-line").forEach((n) => n.remove());
+  }
+
   function makeDraggable(el, page, item, onMoveEnd) {
-    el.addEventListener("mousedown", (e) => {
+    el.style.touchAction = "none";
+    el.addEventListener("pointerdown", (e) => {
       if (e.target.classList.contains("resize-handle")) return;
       if (el.isContentEditable && document.activeElement === el && e.detail >= 2) return;
       const startX = e.clientX;
       const startY = e.clientY;
       const origX = item.x;
       const origY = item.y;
+      const pageWrap = el.closest(".page-wrap");
       let moved = false;
 
       const onMove = (me) => {
         const dx = (me.clientX - startX) / page.zoom;
         const dy = (me.clientY - startY) / page.zoom;
         if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
-        item.x = Math.max(0, origX + dx);
-        item.y = Math.max(0, origY + dy);
+        let nx = Math.max(0, origX + dx);
+        let ny = Math.max(0, origY + dy);
+
+        // Snap to page center X/Y within 5pt threshold
+        const w = item.width || 60;
+        const h = item.height || 20;
+        const centerX = page.width / 2;
+        const centerY = page.height / 2;
+        let snapX = null;
+        let snapY = null;
+        if (Math.abs(nx + w / 2 - centerX) < 5) {
+          nx = centerX - w / 2;
+          snapX = centerX;
+        }
+        if (Math.abs(ny + h / 2 - centerY) < 5) {
+          ny = centerY - h / 2;
+          snapY = centerY;
+        }
+        drawSnapGuides(pageWrap, snapX, snapY, page.zoom);
+
+        item.x = nx;
+        item.y = ny;
         el.style.left = `${item.x * page.zoom}px`;
         el.style.top = `${item.y * page.zoom}px`;
       };
       const onUp = () => {
-        window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("mouseup", onUp);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        clearSnapGuides(pageWrap);
         if (moved && onMoveEnd) onMoveEnd(origX, origY);
       };
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onUp);
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
     });
   }
 
   function makeResizable(el, page, item, onResizeEnd) {
     const handle = document.createElement("div");
     handle.className = "resize-handle";
+    handle.style.touchAction = "none";
     el.appendChild(handle);
-    handle.addEventListener("mousedown", (e) => {
+    handle.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
       const startX = e.clientX;
       const startY = e.clientY;
@@ -143,12 +207,12 @@ window.EditorTools = (() => {
         el.style.height = `${item.height * page.zoom}px`;
       };
       const onUp = () => {
-        window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("mouseup", onUp);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
         if (onResizeEnd) onResizeEnd();
       };
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onUp);
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
     });
   }
 
@@ -449,9 +513,10 @@ window.EditorTools = (() => {
     // 4. TEXT LAYER (original editable PDF text + new text blocks)
     // Only the single active selected text item is contentEditable to prevent accidental multi-selection.
     page.origTexts.forEach((t) => {
+      const bgHex = t.bgColor || "#ffffff";
       if (t.deleted) {
         const mask = document.createElement("div");
-        mask.style.cssText = `position:absolute;background:#fff;left:${t.origX * z}px;top:${t.origY * z}px;width:${t.origWidth * z}px;height:${t.origHeight * z}px;`;
+        mask.style.cssText = `position:absolute;background:${bgHex};left:${t.origX * z}px;top:${t.origY * z}px;width:${t.origWidth * z}px;height:${t.origHeight * z}px;`;
         layers.textLayer.appendChild(mask);
         return;
       }
@@ -460,15 +525,21 @@ window.EditorTools = (() => {
       div.className = "orig-text-box" + (t.modified ? " edited" : "") + (isEditingThis ? " editing" : "");
       div.dataset.itemId = t.id;
       div.contentEditable = isEditingThis ? "true" : "false";
+      // Match exact PDF bounding box height & line-height so text never shifts vertically on click
+      const boxH = t.height * z;
       div.style.left = `${t.x * z}px`;
       div.style.top = `${t.y * z}px`;
       div.style.minWidth = `${t.width * z}px`;
-      div.style.minHeight = `${t.height * z}px`;
+      div.style.height = `${boxH}px`;
+      div.style.lineHeight = `${boxH}px`;
       div.style.fontSize = `${t.fontSize * z}px`;
       div.style.fontFamily = cssFontStack(t.fontFamily);
       div.style.fontWeight = t.bold ? "700" : "400";
       div.style.fontStyle = t.italic ? "italic" : "normal";
-      if (t.modified || isEditingThis) div.style.color = t.color;
+      if (t.modified || isEditingThis) {
+        div.style.color = t.color;
+        div.style.backgroundColor = bgHex;
+      }
       div.textContent = t.text;
 
       div.addEventListener("blur", () => {
@@ -477,16 +548,42 @@ window.EditorTools = (() => {
           if (!active || !active.closest("#text-ctx-menu, #colorPickerPopover")) {
             div.classList.remove("editing");
             div.contentEditable = "false";
+            if (!t.modified) {
+              div.style.color = "transparent";
+              div.style.backgroundColor = "transparent";
+            }
             if (state.selected?.itemId === t.id) state.selected = null;
           }
         }, 120);
       });
 
       div.addEventListener("mousedown", (e) => {
-        if (state.activeTool !== "text") return;
-        e.stopPropagation();
+        if (state.activeTool === "text") e.stopPropagation();
+        if (state.activeTool === "annot" && ["highlight", "underline", "strikeout"].includes(state.toolOption.annot)) {
+          e.stopPropagation();
+        }
       });
       div.addEventListener("click", (e) => {
+        // Snap-to-text Highlight / Underline / Strikeout on click
+        if (state.activeTool === "annot" && ["highlight", "underline", "strikeout"].includes(state.toolOption.annot)) {
+          e.stopPropagation();
+          const kind = state.toolOption.annot;
+          const ann = {
+            id: uid("ann"),
+            kind,
+            x: t.x,
+            y: t.y,
+            width: t.width,
+            height: t.height,
+            color: state.toolOption.color || "#FFD500",
+          };
+          page.annotations.push(ann);
+          recordHistory(`Snapped ${kind} to "${t.text.slice(0, 18)}"`, "fa-solid fa-highlighter", pageIdx, () => {
+            page.annotations = page.annotations.filter((x) => x.id !== ann.id);
+          });
+          renderAllPages();
+          return;
+        }
         if (state.activeTool !== "text") return;
         e.stopPropagation();
         // Cleanly remove any leftover empty untyped text box
@@ -494,14 +591,8 @@ window.EditorTools = (() => {
         if (untyped) {
           untyped.page.texts = untyped.page.texts.filter((x) => x.id !== untyped.item.id);
         }
+        // Do NOT mark modified on mere click — only mark modified when user actually edits text or styles!
         window.getSelection()?.removeAllRanges();
-        if (!t.modified) {
-          t.modified = true;
-          recordHistory(`Edited text "${t.origText.slice(0, 18)}"`, "fa-solid fa-t", pageIdx, () => {
-            t.text = t.origText;
-            t.modified = false;
-          });
-        }
         state.selected = { type: "origText", pageId: page.id, itemId: t.id };
         renderAllPages();
         const activeEl = document.querySelector(`.orig-text-box[data-item-id="${t.id}"]`);
@@ -512,7 +603,16 @@ window.EditorTools = (() => {
       });
       div.addEventListener("input", () => {
         t.text = div.textContent;
-        t.modified = true;
+        if (!t.modified && t.text !== t.origText) {
+          t.modified = true;
+          div.classList.add("edited");
+          div.style.color = t.color;
+          div.style.backgroundColor = bgHex;
+          recordHistory(`Edited text "${t.origText.slice(0, 18)}"`, "fa-solid fa-t", pageIdx, () => {
+            t.text = t.origText;
+            t.modified = false;
+          });
+        }
       });
       layers.textLayer.appendChild(div);
     });
@@ -623,6 +723,10 @@ window.EditorTools = (() => {
       inputEl.style.background = ff.bgColor || "rgba(232,244,253,0.85)";
       inputEl.style.color = ff.textColor || "#000";
       inputEl.style.fontSize = `${(ff.fontSize || 11) * z}px`;
+      inputEl.style.textAlign = ff.textAlign || "left";
+      if (ff.combCount && ff.combCount > 0 && ff.kind === "text") {
+        inputEl.style.letterSpacing = `${Math.max(2, (ff.width / ff.combCount - (ff.fontSize || 11) * 0.6) * z)}px`;
+      }
       if (state.formEditMode) {
         inputEl.style.pointerEvents = "none";
       }
@@ -1079,6 +1183,10 @@ window.EditorTools = (() => {
     $("#ctxFormBorderSwatch").style.background = ff.borderColor || "#3388ff";
     $("#ctxFormBgSwatch").style.background = ff.bgColor || "#eef5ff";
     $("#ctxFormFontSize").value = ff.fontSize || 11;
+    const align = ff.textAlign || "left";
+    $("#ctxFormAlignLeft").classList.toggle("active", align === "left");
+    $("#ctxFormAlignCenter").classList.toggle("active", align === "center");
+    $("#ctxFormAlignRight").classList.toggle("active", align === "right");
 
     $("#ctxFormBorderColorBtn").onclick = (e) => {
       e.stopPropagation();
@@ -1088,10 +1196,14 @@ window.EditorTools = (() => {
       e.stopPropagation();
       openColorPicker(e.currentTarget, ff.bgColor, (hex) => { ff.bgColor = hex; renderAllPages(); });
     };
+    $("#ctxFormAlignLeft").onclick = () => { ff.textAlign = "left"; renderAllPages(); };
+    $("#ctxFormAlignCenter").onclick = () => { ff.textAlign = "center"; renderAllPages(); };
+    $("#ctxFormAlignRight").onclick = () => { ff.textAlign = "right"; renderAllPages(); };
     $("#ctxFormFontSize").onchange = (e) => { ff.fontSize = parseInt(e.target.value, 10) || 11; renderAllPages(); };
     $("#ctxFormPropsBtn").onclick = () => {
       activeFormEdit = { page, ff };
       $("#ffPropName").value = ff.name || "";
+      $("#ffPropComb").value = ff.combCount || 0;
       $("#ffPropMaxLen").value = ff.maxLength || 0;
       $("#ffPropRequired").checked = !!ff.required;
       const isDD = ff.kind === "dropdown";
@@ -1411,6 +1523,7 @@ window.EditorTools = (() => {
       if (!activeFormEdit) return;
       const { ff } = activeFormEdit;
       ff.name = $("#ffPropName").value.trim() || ff.name;
+      ff.combCount = parseInt($("#ffPropComb").value, 10) || 0;
       ff.maxLength = parseInt($("#ffPropMaxLen").value, 10) || 0;
       ff.required = $("#ffPropRequired").checked;
       if (ff.kind === "dropdown") {

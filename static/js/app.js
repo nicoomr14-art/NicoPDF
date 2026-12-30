@@ -114,6 +114,36 @@ window.EditorApp = (() => {
     renderAllPages();
   }
 
+  let pdfJsDoc = null;
+
+  async function loadPdfJsDocument(fileId) {
+    pdfJsDoc = null;
+    if (!window.pdfjsLib) return;
+    try {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+      pdfJsDoc = await window.pdfjsLib.getDocument(`/api/files/${fileId}/pdf`).promise;
+    } catch (_) {
+      pdfJsDoc = null;
+    }
+  }
+
+  async function renderPdfJsCanvas(page, canvas) {
+    if (!pdfJsDoc || !page.originalPageNum) return false;
+    try {
+      const pdfPage = await pdfJsDoc.getPage(page.originalPageNum);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      const vp = pdfPage.getViewport({ scale: page.zoom * dpr, rotation: page.rotation || 0 });
+      canvas.width = Math.round(vp.width);
+      canvas.height = Math.round(vp.height);
+      const ctx = canvas.getContext("2d");
+      await pdfPage.render({ canvasContext: ctx, viewport: vp }).promise;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   // ==================== LANDING & FILE LOADING ====================
   async function loadDocumentFromResponse(data) {
     state.fileId = data.fileId;
@@ -123,6 +153,8 @@ window.EditorApp = (() => {
     state.deletedAttachments = [];
     state.attachments = (data.attachments || []).map((a) => ({ ...a, isNew: false }));
 
+    await loadPdfJsDocument(data.fileId);
+
     state.pages = (data.pages || []).map((p) => ({
       id: uid("page"),
       originalPageNum: p.originalPageNum,
@@ -131,6 +163,8 @@ window.EditorApp = (() => {
       zoom: 1.0,
       rotation: p.rotation || 0,
       deleted: false,
+      metaLoaded: p.metaLoaded !== false,
+      metaLoading: false,
       origTexts: (p.textItems || []).map((t) => ({ ...t, origText: t.text, origX: t.x, origY: t.y, origWidth: t.width, origHeight: t.height, modified: false, deleted: false })),
       origImages: (p.imageItems || []).map((im) => ({ ...im, deleted: false })),
       texts: [],
@@ -228,20 +262,98 @@ window.EditorApp = (() => {
     return state.pages.filter((p) => !p.deleted);
   }
 
+  let pageObserver = null;
+
+  async function hydrateVisiblePage(page, pageWrap, layers) {
+    if (!page || page.deleted) return;
+    // 1. Render PDF.js canvas (or fallback PNG) once when visible
+    if (!pageWrap.dataset.bgRendered) {
+      pageWrap.dataset.bgRendered = "1";
+      if (page.originalPageNum && pdfJsDoc) {
+        const bgCanvas = document.createElement("canvas");
+        bgCanvas.className = "page-bg-canvas";
+        pageWrap.prepend(bgCanvas);
+        renderPdfJsCanvas(page, bgCanvas);
+      } else {
+        const bgImg = document.createElement("img");
+        bgImg.className = "page-bg-canvas";
+        bgImg.draggable = false;
+        if (page.originalPageNum) {
+          bgImg.src = `/api/files/${state.fileId}/page/${page.originalPageNum}?scale=2`;
+        } else {
+          bgImg.style.background = "#ffffff";
+        }
+        if (page.rotation) bgImg.style.transform = `rotate(${page.rotation}deg)`;
+        pageWrap.prepend(bgImg);
+      }
+    }
+
+    // 2. Fetch per-page editable metadata on demand for large PDFs
+    if (!page.metaLoaded && !page.metaLoading && page.originalPageNum) {
+      page.metaLoading = true;
+      try {
+        const res = await fetch(`/api/files/${state.fileId}/page/${page.originalPageNum}/meta`);
+        if (res.ok) {
+          const p = await res.json();
+          page.origTexts = (p.textItems || []).map((t) => ({
+            ...t, origText: t.text, origX: t.x, origY: t.y, origWidth: t.width, origHeight: t.height, modified: false, deleted: false,
+          }));
+          page.origImages = (p.imageItems || []).map((im) => ({ ...im, deleted: false }));
+          page.links = (p.linkItems || []).map((lk) => ({ ...lk }));
+          page.forms = (p.formItems || []).map((ff) => ({ ...ff, borderColor: "#3388ff", bgColor: "#eef5ff", textColor: "#000000" }));
+          page.metaLoaded = true;
+        }
+      } catch (_) {
+      } finally {
+        page.metaLoading = false;
+      }
+    }
+
+    // 3. Populate 6 overlay layers for this visible page
+    if (window.EditorTools && !pageWrap.dataset.layersRendered) {
+      pageWrap.dataset.layersRendered = "1";
+      Object.values(layers).forEach((l) => (l.innerHTML = ""));
+      window.EditorTools.renderPageLayers(page, pageWrap, layers);
+    }
+  }
+
   function renderAllPages() {
+    if (pageObserver) {
+      pageObserver.disconnect();
+      pageObserver = null;
+    }
     const wrap = $("#edit-pages-wrap");
     wrap.innerHTML = "";
     const visible = getVisiblePages();
+    const useLazy = visible.length > 12;
+
+    const pendingMap = new WeakMap();
+    if (useLazy && window.IntersectionObserver) {
+      pageObserver = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (entry.isIntersecting) {
+              const info = pendingMap.get(entry.target);
+              if (info) {
+                hydrateVisiblePage(info.page, entry.target, info.layers);
+              }
+            }
+          });
+        },
+        { rootMargin: "700px 0px" }
+      );
+    }
 
     visible.forEach((page, idx) => {
-      // Insert page button before each page
-      wrap.appendChild(createInsertPageDivider(idx));
+      // Insert page button before each page (skip between-page clutter for huge docs except first/last)
+      if (!useLazy || idx === 0) {
+        wrap.appendChild(createInsertPageDivider(idx));
+      }
 
       const container = document.createElement("div");
       container.className = "page-container";
       container.dataset.pageId = page.id;
 
-      // Per-page tools header
       const displayW = Math.round(page.width * page.zoom);
       const displayH = Math.round(page.height * page.zoom);
 
@@ -249,7 +361,7 @@ window.EditorApp = (() => {
       toolsBar.className = "page-tools-menu";
       toolsBar.style.width = `${displayW}px`;
       toolsBar.innerHTML = `
-        <span class="page-number-label">Page ${idx + 1}</span>
+        <span class="page-number-label">Page ${idx + 1} / ${visible.length}</span>
         <div class="page-tools-btns">
           <button class="page-tool-btn" data-paction="delete" title="Delete page"><i class="fa-regular fa-trash-can"></i></button>
           <button class="page-tool-btn" data-paction="zoom-in" title="Zoom in"><i class="fa-solid fa-magnifying-glass-plus"></i></button>
@@ -265,28 +377,12 @@ window.EditorApp = (() => {
       });
       container.appendChild(toolsBar);
 
-      // Page wrap
       const pageWrap = document.createElement("div");
       pageWrap.className = "page-wrap";
       pageWrap.dataset.pageId = page.id;
       pageWrap.style.width = `${displayW}px`;
       pageWrap.style.height = `${displayH}px`;
 
-      // Base rendered PDF image/canvas
-      const bgImg = document.createElement("img");
-      bgImg.className = "page-bg-canvas";
-      bgImg.draggable = false;
-      if (page.originalPageNum) {
-        bgImg.src = `/api/files/${state.fileId}/page/${page.originalPageNum}?scale=2`;
-      } else {
-        bgImg.style.background = "#ffffff";
-      }
-      if (page.rotation) {
-        bgImg.style.transform = `rotate(${page.rotation}deg)`;
-      }
-      pageWrap.appendChild(bgImg);
-
-      // 6-Layer Stack
       const imageLayer = document.createElement("div");
       imageLayer.className = "page-layer imageLayer";
       const drawLayer = document.createElement("div");
@@ -299,24 +395,26 @@ window.EditorApp = (() => {
       formLayer.className = "page-layer formLayer";
       const guidesLayer = document.createElement("div");
       guidesLayer.className = "page-layer guidesLayer";
+      const layers = { imageLayer, drawLayer, annotationLayer, textLayer, formLayer, guidesLayer };
 
       pageWrap.append(imageLayer, drawLayer, annotationLayer, textLayer, formLayer, guidesLayer);
 
-      // Populate layers via EditorTools
       if (window.EditorTools) {
-        window.EditorTools.renderPageLayers(page, pageWrap, {
-          imageLayer, drawLayer, annotationLayer, textLayer, formLayer, guidesLayer,
-        });
         window.EditorTools.bindPagePointerEvents(page, pageWrap, guidesLayer);
+      }
+
+      if (useLazy && pageObserver) {
+        pendingMap.set(pageWrap, { page, layers });
+        pageObserver.observe(pageWrap);
+      } else {
+        hydrateVisiblePage(page, pageWrap, layers);
       }
 
       container.appendChild(pageWrap);
       wrap.appendChild(container);
     });
 
-    // Insert page button after last page
     wrap.appendChild(createInsertPageDivider(visible.length));
-
     if (state.activeDrawer) renderDrawerContent();
   }
 
@@ -449,10 +547,31 @@ window.EditorApp = (() => {
         const card = document.createElement("div");
         card.className = "thumb-card";
         card.innerHTML = `
-          ${p.originalPageNum ? `<img src="/api/files/${state.fileId}/page/${p.originalPageNum}?scale=0.5" alt="Page ${idx + 1}" />` : `<div style="height:120px;background:#fff;border:1px solid #eee;display:flex;align-items:center;justify-content:center;color:#999;">Blank Page</div>`}
-          <div style="font-size:12px;margin-top:5px;">Page ${idx + 1}</div>
+          ${p.originalPageNum && visible.length <= 40 ? `<img loading="lazy" src="/api/files/${state.fileId}/page/${p.originalPageNum}?scale=0.5" alt="Page ${idx + 1}" />` : ``}
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;">
+            <span style="font-size:12px;font-weight:600;">Page ${idx + 1}</span>
+            <div style="display:flex;gap:4px;">
+              <button class="page-tool-btn" data-move="-1" title="Move page up"><i class="fa-solid fa-arrow-up"></i></button>
+              <button class="page-tool-btn" data-move="1" title="Move page down"><i class="fa-solid fa-arrow-down"></i></button>
+            </div>
+          </div>
         `;
-        card.addEventListener("click", () => {
+        card.addEventListener("click", (e) => {
+          const mvBtn = e.target.closest("[data-move]");
+          if (mvBtn) {
+            e.stopPropagation();
+            const dir = parseInt(mvBtn.dataset.move, 10);
+            const targetIdx = idx + dir;
+            if (targetIdx < 0 || targetIdx >= visible.length) return;
+            const realA = state.pages.indexOf(visible[idx]);
+            const realB = state.pages.indexOf(visible[targetIdx]);
+            [state.pages[realA], state.pages[realB]] = [state.pages[realB], state.pages[realA]];
+            recordHistory(`Reordered page ${idx + 1} → ${targetIdx + 1}`, "fa-solid fa-arrows-up-down", targetIdx + 1, () => {
+              [state.pages[realA], state.pages[realB]] = [state.pages[realB], state.pages[realA]];
+            });
+            renderAllPages();
+            return;
+          }
           document.querySelector(`.page-container[data-page-id="${p.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
         });
         body.appendChild(card);
@@ -602,6 +721,7 @@ window.EditorApp = (() => {
               text: t.text,
               x: t.x,
               y: t.y,
+              originY: t.originY,
               width: t.width,
               height: t.height,
               fontSize: t.fontSize,
@@ -623,6 +743,7 @@ window.EditorApp = (() => {
               origY: t.origY,
               origWidth: t.origWidth,
               origHeight: t.origHeight,
+              bgColor: t.bgColor || "#ffffff",
             })),
             texts: [...editedOrigAsTexts, ...p.texts],
             images: p.images,

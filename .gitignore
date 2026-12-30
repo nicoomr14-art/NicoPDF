@@ -5,3 +5,4 @@ storage/
 venv/
 .env
 *.log
+replica/screens/

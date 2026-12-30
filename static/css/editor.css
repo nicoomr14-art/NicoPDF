@@ -61,7 +61,17 @@ body {
   text-decoration: none;
   color: var(--text-dark);
   font-weight: 700;
-  font-size: 20px;
+  font-size: 19px;
+  white-space: nowrap;
+}
+
+.brand-logo-img {
+  height: 34px;
+  width: auto;
+  max-width: 120px;
+  border-radius: 6px;
+  object-fit: contain;
+  display: block;
 }
 
 .sejda-circle {
@@ -86,13 +96,14 @@ body {
 .nav-link {
   background: none;
   border: none;
-  padding: 8px 12px;
+  padding: 6px 10px;
   border-radius: 5px;
   color: var(--text-dark);
   text-decoration: none;
-  font-size: 14px;
+  font-size: 13.5px;
   cursor: pointer;
   font-family: inherit;
+  white-space: nowrap;
 }
 
 .nav-link:hover, .nav-link.active {
@@ -152,24 +163,32 @@ body {
 .doc-badge {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   background: #f5f7fa;
   border: 1px solid var(--border-light);
-  padding: 5px 11px;
+  padding: 5px 10px;
   border-radius: 20px;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--text-dark);
+  max-width: 170px;
+}
+
+#activeDocName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .header-btn-outline {
   background: #fff;
   border: 1px solid var(--border-light);
   border-radius: 5px;
-  padding: 6px 12px;
-  font-size: 13px;
+  padding: 6px 10px;
+  font-size: 12.5px;
   cursor: pointer;
   color: var(--text-dark);
   font-family: inherit;
+  white-space: nowrap;
 }
 
 .header-btn-outline:hover {
@@ -627,7 +646,7 @@ body {
 /* ==================== RIGHT UTILITY STACK & DRAWER ==================== */
 #thumbs-menu {
   position: fixed;
-  right: 18px;
+  right: 8px;
   top: 126px;
   display: flex;
   flex-direction: column;
@@ -721,7 +740,7 @@ body {
 
 /* ==================== PAGES & 6-LAYER OVERLAY ==================== */
 #workspace-scroll {
-  padding: 14px 20px 30px;
+  padding: 14px 56px 30px 16px;
   display: flex;
   justify-content: center;
 }
@@ -833,8 +852,9 @@ body {
   position: absolute;
   pointer-events: auto;
   cursor: text;
-  border: 1px solid transparent;
-  line-height: 1.05;
+  border: none;
+  outline: 1px solid transparent;
+  box-sizing: content-box;
   white-space: pre;
   color: transparent;
   padding: 0;
@@ -844,26 +864,23 @@ body {
 }
 
 .orig-text-box:hover {
-  border: 1px dashed rgba(25, 118, 210, 0.7);
+  outline: 1px dashed rgba(25, 118, 210, 0.75);
   background: rgba(25, 118, 210, 0.05);
 }
 
 .orig-text-box.edited {
-  background: #ffffff;
   color: inherit;
-  border: 1px solid transparent;
+  outline: 1px solid transparent;
 }
 
 .orig-text-box.edited:hover {
-  border: 1px dashed rgba(25, 118, 210, 0.7);
+  outline: 1px dashed rgba(25, 118, 210, 0.75);
 }
 
 .orig-text-box.editing {
   user-select: text;
   -webkit-user-select: text;
-  outline: none;
-  border: 1px dashed #1976D2;
-  background: #ffffff;
+  outline: 1px dashed #1976D2;
   color: inherit;
 }
 
@@ -998,6 +1015,26 @@ body {
   border: 1.5px dashed #1976D2;
   background: rgba(25, 118, 210, 0.12);
   pointer-events: none;
+}
+
+.snap-guide-line {
+  position: absolute;
+  pointer-events: none;
+  z-index: 65;
+}
+
+.snap-guide-line.snap-v {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  border-left: 1px dashed #00BB88;
+}
+
+.snap-guide-line.snap-h {
+  left: 0;
+  right: 0;
+  height: 1px;
+  border-top: 1px dashed #00BB88;
 }
 
 /* ==================== CONTEXTUAL FLOATING TOOLBARS ==================== */

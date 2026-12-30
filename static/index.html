@@ -3,12 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Online PDF editor — NicoPDF</title>
+  <title>Online PDF editor — ChennaiTechsPDF</title>
+  <link rel="icon" type="image/jpeg" href="/static/images/ChennaiTechs.jpeg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Caveat:wght@600&family=Cedarville+Cursive&family=Dancing+Script:wght@600&family=Inter:wght@400;600;700&family=Kristi&family=Lato:wght@400;700&family=Open+Sans:wght@400;700&family=Poppins:wght@400;600&family=Reenie+Beanie&family=Roboto:wght@400;700&family=Satisfy&family=Stalemate&family=Zeyada&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Arimo:ital,wght@0,400;0,700;1,400&family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Caladea:ital,wght@0,400;0,700;1,400&family=Carlito:ital,wght@0,400;0,700;1,400&family=Caveat:wght@600&family=Cedarville+Cursive&family=Cousine:ital,wght@0,400;0,700;1,400&family=Dancing+Script:wght@600&family=Inter:wght@400;600;700&family=Kristi&family=Lato:wght@400;700&family=Montserrat:wght@400;700&family=Open+Sans:wght@400;700&family=PT+Sans:ital,wght@0,400;0,700;1,400&family=PT+Serif:ital,wght@0,400;0,700;1,400&family=Poppins:wght@400;600&family=Reenie+Beanie&family=Roboto:wght@400;700&family=Satisfy&family=Source+Sans+3:ital,wght@0,400;0,700;1,400&family=Stalemate&family=Tinos:ital,wght@0,400;0,700;1,400&family=Zeyada&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
-  <link rel="stylesheet" href="/static/css/editor.css?v=4" />
+  <link rel="stylesheet" href="/static/css/editor.css?v=9" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 </head>
 <body>
   <!-- TOP NAVIGATION HEADER -->
@@ -16,8 +18,8 @@
     <div class="header-inner">
       <div class="header-left">
         <a href="#" class="brand-logo" id="brandHomeBtn" title="Back to Landing">
-          <span class="sejda-circle">N</span>
-          <span class="brand-name">NicoPDF</span>
+          <img src="/static/images/ChennaiTechs.jpeg" alt="ChennaiTechsPDF" class="brand-logo-img" />
+          <span class="brand-name">ChennaiTechsPDF</span>
         </a>
         <nav class="header-nav">
           <div class="nav-dropdown">
@@ -442,6 +444,9 @@
     <button class="ctx-btn" id="ctxFormBgColorBtn" title="Background color">
       <span class="color-swatch-box" id="ctxFormBgSwatch" style="background:#eef5ff"></span>
     </button>
+    <button class="ctx-btn" id="ctxFormAlignLeft" title="Align left"><i class="fa-solid fa-align-left"></i></button>
+    <button class="ctx-btn" id="ctxFormAlignCenter" title="Align center"><i class="fa-solid fa-align-center"></i></button>
+    <button class="ctx-btn" id="ctxFormAlignRight" title="Align right"><i class="fa-solid fa-align-right"></i></button>
     <input type="number" id="ctxFormFontSize" class="ctx-num-input" min="6" max="48" value="11" title="Font size" />
     <button class="ctx-btn" id="ctxFormPropsBtn" title="Field properties"><i class="fa-solid fa-sliders"></i> Props</button>
     <button class="ctx-btn" id="ctxFormCloneBtn" title="Duplicate"><i class="fa-regular fa-clone"></i></button>
@@ -516,6 +521,8 @@
       <div class="modal-body">
         <label class="field-label">Field name</label>
         <input type="text" id="ffPropName" class="form-input" />
+        <label class="field-label">Divide into N comb boxes (0 = off)</label>
+        <input type="number" id="ffPropComb" class="form-input" min="0" max="60" value="0" />
         <label class="field-label">Max length (0 = unlimited)</label>
         <input type="number" id="ffPropMaxLen" class="form-input" min="0" value="0" />
         <label class="checkbox-inline"><input type="checkbox" id="ffPropRequired" /> Field is mandatory</label>
@@ -692,7 +699,7 @@
     <p id="loadingText">Processing PDF...</p>
   </div>
 
-  <script src="/static/js/app.js?v=4"></script>
-  <script src="/static/js/tools.js?v=4"></script>
+  <script src="/static/js/app.js?v=9"></script>
+  <script src="/static/js/tools.js?v=9"></script>
 </body>
 </html>

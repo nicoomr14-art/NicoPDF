@@ -1,4 +1,4 @@
-# NicoPDF — Online PDF Editor
+# ChennaiTechsPDF — Online PDF Editor
 
 Full-featured local web PDF editor built with **FastAPI + PyMuPDF (fitz)** and a clean 6-layer browser editing workspace.
 

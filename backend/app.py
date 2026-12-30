@@ -14,6 +14,7 @@ Mirrors Sejda's exact API architecture:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import math
@@ -33,6 +34,10 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel
 
+MAX_UPLOAD_MB = 150
+MAX_PAGES = 2000
+EAGER_META_THRESHOLD = 15
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 STORAGE_DIR = BASE_DIR / "storage"
@@ -42,7 +47,7 @@ OUTPUTS_DIR = STORAGE_DIR / "outputs"
 for d in (STORAGE_DIR, UPLOADS_DIR, OUTPUTS_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="NicoPDF Editor API")
+app = FastAPI(title="ChennaiTechsPDF Editor API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -50,8 +55,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# In-memory registry of uploaded files and compiled tasks
+# In-memory registry of uploaded files, per-page metadata cache, and compiled tasks
 FILES_DB: Dict[str, Dict[str, Any]] = {}
+PAGE_META_CACHE: Dict[tuple, Dict[str, Any]] = {}
 TASKS_DB: Dict[str, Dict[str, Any]] = {}
 
 
@@ -113,31 +119,163 @@ def decode_data_url(data_url: str) -> bytes:
     return base64.b64decode(b64)
 
 
+def resolve_system_fontfile(font_family: str, bold: bool = False, italic: bool = False) -> Optional[str]:
+    """Resolve a matching Windows TrueType font file so exported PDF matches original font closely."""
+    fonts_dir = Path("C:/Windows/Fonts")
+    if not fonts_dir.exists():
+        return None
+    f = (font_family or "").lower()
+    # Map family -> (regular, bold, italic, bold_italic)
+    table = {
+        "calibri": ("calibri.ttf", "calibrib.ttf", "calibrii.ttf", "calibriz.ttf"),
+        "arial": ("arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"),
+        "helvetica": ("arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"),
+        "times": ("times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"),
+        "georgia": ("georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf"),
+        "verdana": ("verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf"),
+        "tahoma": ("tahoma.ttf", "tahomabd.ttf", "tahoma.ttf", "tahomabd.ttf"),
+        "trebuchet": ("trebuc.ttf", "trebucbd.ttf", "trebucit.ttf", "trebucbi.ttf"),
+        "segoe": ("segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"),
+        "courier": ("cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"),
+        "consolas": ("consola.ttf", "consolab.ttf", "consolai.ttf", "consolaz.ttf"),
+        "cambria": ("cambriab.ttf", "cambriab.ttf", "cambriai.ttf", "cambriaz.ttf"),
+        "garamond": ("GARA.TTF", "GARABD.TTF", "GARAIT.TTF", "GARABD.TTF"),
+    }
+    idx = (3 if bold and italic else 1 if bold else 2 if italic else 0)
+    for key, files in table.items():
+        if key in f:
+            candidate = fonts_dir / files[idx]
+            if candidate.exists():
+                return str(candidate)
+            fallback = fonts_dir / files[0]
+            if fallback.exists():
+                return str(fallback)
+    return None
+
+
+def sample_bbox_bg_color(pix: fitz.Pixmap, bbox: tuple, text_rgb: tuple, page_w: float, page_h: float) -> str:
+    """Sample true background color INSIDE the text bbox (avoids outer black table borders!)."""
+    pw, ph = pix.width, pix.height
+    sx = pw / max(1.0, page_w)
+    sy = ph / max(1.0, page_h)
+    x0, y0, x1, y1 = bbox
+    ix0 = max(0, min(pw - 1, int(round(x0 * sx)) + 1))
+    iy0 = max(0, min(ph - 1, int(round(y0 * sy)) + 1))
+    ix1 = max(ix0 + 1, min(pw - 1, int(round(x1 * sx)) - 1))
+    iy1 = max(iy0 + 1, min(ph - 1, int(round(y1 * sy)) - 1))
+
+    # Sample a compact interior grid inside the text bounding box
+    step_x = max(1, (ix1 - ix0) // 16)
+    step_y = max(1, (iy1 - iy0) // 5)
+    samples = []
+    tr, tg, tb = text_rgb
+    for py in range(iy0, iy1 + 1, step_y):
+        for px in range(ix0, ix1 + 1, step_x):
+            try:
+                r, g, b = pix.pixel(px, py)[:3]
+            except Exception:
+                continue
+            # Ignore pixels close to text foreground color (glyph strokes)
+            if abs(r - tr) + abs(g - tg) + abs(b - tb) > 45:
+                samples.append((r, g, b))
+
+    if not samples:
+        return "#ffffff"
+
+    # Dominant (mode) quantized color inside box -> >75% of interior pixels are the true flat background
+    counts: Dict[tuple, int] = {}
+    for r, g, b in samples:
+        key = (r // 6 * 6, g // 6 * 6, b // 6 * 6)
+        counts[key] = counts.get(key, 0) + 1
+    best_bucket = max(counts.items(), key=lambda kv: kv[1])[0]
+    matched = [s for s in samples if (s[0] // 6 * 6, s[1] // 6 * 6, s[2] // 6 * 6) == best_bucket]
+    ar = round(sum(s[0] for s in matched) / len(matched))
+    ag = round(sum(s[1] for s in matched) / len(matched))
+    ab = round(sum(s[2] for s in matched) / len(matched))
+    return f"#{ar:02x}{ag:02x}{ab:02x}"
+
+
+def split_script_segments(text: str, bbox: tuple) -> List[tuple]:
+    """Split mixed non-ASCII (e.g. Hindi/Tamil/PUA) and ASCII/English text on the same span into separate editable blocks."""
+    if not text or not text.strip():
+        return []
+    # Normalize common Latin typographic ligatures so English words like "Confirmation" stay intact
+    for lig, rep in (("\ufb00", "ff"), ("\ufb01", "fi"), ("\ufb02", "fl"), ("\ufb03", "ffi"), ("\ufb04", "ffl")):
+        text = text.replace(lig, rep)
+    has_non_ascii = any(ord(c) > 127 for c in text)
+    has_ascii_alpha = any(("a" <= c <= "z") or ("A" <= c <= "Z") for c in text)
+    if not (has_non_ascii and has_ascii_alpha):
+        return [(text, bbox)]
+
+    # Split into runs: non-ASCII runs (with adjacent spaces/slashes) vs ASCII runs (e.g. "(Personal Detail)")
+    parts = re.findall(r"[^\x00-\x7f][^\x00-\x7f0-9\s/()\-]*|[\x00-\x7f]+", text)
+    # Re-group into contiguous non-ASCII vs ASCII chunks
+    chunks = []
+    for p in parts:
+        is_na = any(ord(c) > 127 for c in p)
+        if chunks and chunks[-1][0] == is_na:
+            chunks[-1] = (is_na, chunks[-1][1] + p)
+        else:
+            # Attach leading/trailing whitespace cleanly
+            if chunks and not p.strip():
+                chunks[-1] = (chunks[-1][0], chunks[-1][1] + p)
+            else:
+                chunks.append((is_na, p))
+
+    if len(chunks) <= 1:
+        return [(text, bbox)]
+
+    x0, y0, x1, y1 = bbox
+    total_w = max(1.0, x1 - x0)
+    total_len = max(1, len(text))
+    result = []
+    cur_x = x0
+    for _, chunk_txt in chunks:
+        frac = len(chunk_txt) / total_len
+        w = total_w * frac
+        if chunk_txt.strip():
+            # Trim leading/trailing spaces from bbox
+            lead = len(chunk_txt) - len(chunk_txt.lstrip())
+            trail = len(chunk_txt) - len(chunk_txt.rstrip())
+            cx0 = cur_x + (lead / max(1, len(chunk_txt))) * w
+            cx1 = cur_x + w - (trail / max(1, len(chunk_txt))) * w
+            result.append((chunk_txt.strip(), (cx0, y0, max(cx0 + 6.0, cx1), y1)))
+        cur_x += w
+    return result or [(text, bbox)]
+
+
 def normalize_pdf_font_family(raw_font: str) -> str:
     """Strip PDF subset prefix (e.g. ABCDEF+Calibri-Bold) and map to clean web/PDF font name."""
     if not raw_font:
         return "Helvetica"
-    # Strip 6-letter subset prefix like BCDEEE+
     name = re.sub(r"^[A-Z]{6}\+", "", raw_font.strip())
     low = name.lower()
     if "calibri" in low or "carlito" in low:
         return "Calibri"
     if "cambria" in low or "caladea" in low:
         return "Cambria"
-    if "times" in low or "tiro" in low or "nimbusrom" in low:
+    if "times" in low or "tiro" in low or "tinos" in low or "freeserif" in low or "nimbusrom" in low:
         return "Times New Roman"
-    if "arial" in low or "liberation sans" in low or "liberationsans" in low:
+    if "arial" in low or "arimo" in low or "freesans" in low or "liberation sans" in low or "liberationsans" in low:
         return "Arial"
     if "helvetica" in low or "helv" in low or "nimbus" in low:
         return "Helvetica"
-    if "courier" in low or "mono" in low or "consola" in low:
+    if "courier" in low or "cousine" in low or "freemono" in low or "mono" in low:
         return "Courier"
+    if "consola" in low:
+        return "Consolas"
+    if "segoe" in low or "selawik" in low:
+        return "Segoe UI"
+    if "tahoma" in low:
+        return "Tahoma"
     if "georgia" in low:
         return "Georgia"
     if "verdana" in low:
         return "Verdana"
-    if "trebuchet" in low:
+    if "trebuchet" in low or "trebuc" in low:
         return "Trebuchet MS"
+    if "dejavusans" in low or "dejavu sans" in low:
+        return "DejaVu Sans"
     if "roboto" in low:
         return "Roboto"
     if "inter" in low:
@@ -148,157 +286,237 @@ def normalize_pdf_font_family(raw_font: str) -> str:
         return "Open Sans"
     if "poppins" in low:
         return "Poppins"
-    if "serif" in low or "garamond" in low or "palatino" in low:
-        return "Georgia"
-    # Strip style suffixes like -Bold, -Italic, MT, PS
+    if "montserrat" in low:
+        return "Montserrat"
+    if "source sans" in low or "sourcesans" in low:
+        return "Source Sans 3"
+    if "pt sans" in low or "ptsans" in low:
+        return "PT Sans"
+    if "pt serif" in low or "ptserif" in low:
+        return "PT Serif"
+    if "garamond" in low:
+        return "Garamond"
+    if "serif" in low or "palatino" in low:
+        return "Times New Roman"
     cleaned = re.sub(r"[-,](Bold|Italic|Oblique|Regular|Medium|Light|SemiBold|Black|MT|PS).*$", "", name, flags=re.I)
     cleaned = re.sub(r"(MT|PSMT|PS)$", "", cleaned)
     return cleaned.strip() or "Helvetica"
 
 
-def extract_document_metadata(pdf_path: Path) -> Dict[str, Any]:
-    """Extract all editable elements per page matching Sejda's 6-layer model."""
-    doc = fitz.open(str(pdf_path))
-    pages_info = []
+def extract_single_page_metadata(doc: fitz.Document, page_idx: int) -> Dict[str, Any]:
+    """Extract editable text, images, links, and form widgets for ONE single page."""
+    page = doc[page_idx]
+    rect = page.rect
+    w, h = float(rect.width), float(rect.height)
 
-    for page_idx in range(len(doc)):
-        page = doc[page_idx]
-        rect = page.rect
-        w, h = float(rect.width), float(rect.height)
+    # Render 1.5x pixmap once for this page to sample exact interior background colors
+    bg_pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
 
-        # 1. Existing text lines/blocks for inline editing & Find/Replace
-        text_items = []
-        text_dict = page.get_text("dict")
-        for b_idx, block in enumerate(text_dict.get("blocks", [])):
-            if block.get("type") != 0:
+    # 1. Existing text runs grouped by matching style + script separation
+    text_items = []
+    text_dict = page.get_text("dict")
+    for b_idx, block in enumerate(text_dict.get("blocks", [])):
+        if block.get("type") != 0:
+            continue
+        for l_idx, line in enumerate(block.get("lines", [])):
+            spans = [s for s in line.get("spans", []) if s.get("text", "")]
+            if not spans:
                 continue
-            for l_idx, line in enumerate(block.get("lines", [])):
-                spans = line.get("spans", [])
-                if not spans:
-                    continue
-                full_text = "".join(s.get("text", "") for s in spans)
-                if not full_text.strip():
-                    continue
-                # Pick the dominant (longest non-space) span for accurate font/size/color
-                dominant = max(spans, key=lambda s: len(s.get("text", "").strip()))
-                raw_font = dominant.get("font", "Helvetica")
-                bbox = line.get("bbox", dominant.get("bbox"))
-                flags = dominant.get("flags", 0)
-                text_items.append({
-                    "id": f"orig-txt-{page_idx}-{b_idx}-{l_idx}",
-                    "text": full_text,
-                    "x": bbox[0],
-                    "y": bbox[1],
-                    "width": max(10.0, bbox[2] - bbox[0]),
-                    "height": max(10.0, bbox[3] - bbox[1]),
-                    "fontSize": round(float(dominant.get("size", 12.0)), 2),
-                    "fontFamily": normalize_pdf_font_family(raw_font),
-                    "rawFont": raw_font,
-                    "color": int_color_to_hex(int(dominant.get("color", 0))),
-                    "bold": any(k in raw_font.lower() for k in ("bold", "heavy", "demi", "semibold", "medi")),
-                    "italic": any(k in raw_font.lower() for k in ("italic", "oblique")),
+
+            groups = []
+            for s in spans:
+                raw_f = s.get("font", "Helvetica")
+                ff = normalize_pdf_font_family(raw_f)
+                bold = any(k in raw_f.lower() for k in ("bold", "heavy", "demi", "semibold"))
+                italic = any(k in raw_f.lower() for k in ("italic", "oblique"))
+                sz = round(float(s.get("size", 12.0)), 1)
+                col = int(s.get("color", 0))
+                style_key = (ff, bold, italic, round(sz * 2) / 2, col)
+                sb = s.get("bbox")
+                if groups:
+                    prev = groups[-1]
+                    gap = sb[0] - prev["bbox"][2]
+                    if prev["style"] == style_key and gap < max(14.0, sz * 1.4):
+                        prev["text"] += s.get("text", "")
+                        prev["bbox"] = (
+                            min(prev["bbox"][0], sb[0]),
+                            min(prev["bbox"][1], sb[1]),
+                            max(prev["bbox"][2], sb[2]),
+                            max(prev["bbox"][3], sb[3]),
+                        )
+                        continue
+                groups.append({
+                    "style": style_key,
+                    "text": s.get("text", ""),
+                    "bbox": tuple(sb),
+                    "origin": s.get("origin") or (sb[0], sb[3]),
+                    "ascender": float(s.get("ascender", 0.85)),
+                    "descender": float(s.get("descender", -0.2)),
+                    "rawFont": raw_f,
+                    "fontFamily": ff,
+                    "bold": bold,
+                    "italic": italic,
+                    "fontSize": float(s.get("size", 12.0)),
+                    "colorInt": col,
                 })
 
-        # 2. Existing images (for Delete Existing Image tool)
-        image_items = []
-        try:
-            for img_info in page.get_image_info(xrefs=True):
-                bbox = img_info.get("bbox")
-                xref = img_info.get("xref", 0)
-                if bbox and xref:
-                    iw = bbox[2] - bbox[0]
-                    ih = bbox[3] - bbox[1]
-                    if iw > 8 and ih > 8:
-                        image_items.append({
-                            "id": f"orig-img-{page_idx}-{xref}",
-                            "xref": xref,
-                            "x": bbox[0],
-                            "y": bbox[1],
-                            "width": iw,
-                            "height": ih,
-                        })
-        except Exception:
-            pass
+            for g_idx, grp in enumerate(groups):
+                if not grp["text"].strip():
+                    continue
+                color_int = grp["colorInt"]
+                tr, tg, tb = (color_int >> 16) & 255, (color_int >> 8) & 255, color_int & 255
+                segments = split_script_segments(grp["text"], grp["bbox"])
+                for s_idx, (seg_text, seg_bbox) in enumerate(segments):
+                    bg_hex = sample_bbox_bg_color(bg_pix, seg_bbox, (tr, tg, tb), w, h)
+                    text_items.append({
+                        "id": f"orig-txt-{page_idx}-{b_idx}-{l_idx}-{g_idx}-{s_idx}",
+                        "text": seg_text,
+                        "x": seg_bbox[0],
+                        "y": seg_bbox[1],
+                        "originY": round(float(grp["origin"][1]), 2),
+                        "ascender": round(grp["ascender"], 3),
+                        "descender": round(grp["descender"], 3),
+                        "width": max(8.0, seg_bbox[2] - seg_bbox[0]),
+                        "height": max(8.0, seg_bbox[3] - seg_bbox[1]),
+                        "fontSize": round(grp["fontSize"], 2),
+                        "fontFamily": grp["fontFamily"],
+                        "rawFont": grp["rawFont"],
+                        "color": int_color_to_hex(color_int),
+                        "bgColor": bg_hex,
+                        "bold": grp["bold"],
+                        "italic": grp["italic"],
+                    })
 
-        # 3. Existing links
-        link_items = []
-        for lk_idx, lk in enumerate(page.get_links()):
-            r = lk.get("from")
-            if not r:
-                continue
-            kind = "url"
-            target = lk.get("uri", "")
-            if target.startswith("mailto:"):
-                kind = "email"
-                target = target[7:]
-            elif target.startswith("tel:"):
-                kind = "phone"
-                target = target[4:]
-            elif "page" in lk and lk["page"] is not None:
-                kind = "page"
-                target = str(lk["page"] + 1)
-            link_items.append({
-                "id": f"orig-link-{page_idx}-{lk_idx}",
-                "x": r.x0,
-                "y": r.y0,
-                "width": r.width,
-                "height": r.height,
-                "kind": kind,
-                "target": target,
-            })
+    # 2. Existing images
+    image_items = []
+    try:
+        for img_info in page.get_image_info(xrefs=True):
+            bbox = img_info.get("bbox")
+            xref = img_info.get("xref", 0)
+            if bbox and xref:
+                iw = bbox[2] - bbox[0]
+                ih = bbox[3] - bbox[1]
+                if iw > 8 and ih > 8:
+                    image_items.append({
+                        "id": f"orig-img-{page_idx}-{xref}",
+                        "xref": xref,
+                        "x": bbox[0],
+                        "y": bbox[1],
+                        "width": iw,
+                        "height": ih,
+                    })
+    except Exception:
+        pass
 
-        # 4. Existing interactive form widgets
-        form_items = []
-        try:
-            for w_idx, widget in enumerate(page.widgets() or []):
-                r = widget.rect
-                ft = widget.field_type
-                kind = "text"
-                if ft == fitz.PDF_WIDGET_TYPE_CHECKBOX:
-                    kind = "checkbox"
-                elif ft == fitz.PDF_WIDGET_TYPE_RADIOBUTTON:
-                    kind = "radio"
-                elif ft in (fitz.PDF_WIDGET_TYPE_COMBOBOX, fitz.PDF_WIDGET_TYPE_LISTBOX):
-                    kind = "dropdown"
-                elif ft == fitz.PDF_WIDGET_TYPE_SIGNATURE:
-                    kind = "signature"
-                elif ft == fitz.PDF_WIDGET_TYPE_TEXT and (widget.field_flags & 4096):
-                    kind = "textarea"
-                choices = []
-                if widget.choice_values:
-                    for c in widget.choice_values:
-                        choices.append(c[0] if isinstance(c, (list, tuple)) else str(c))
-                form_items.append({
-                    "id": f"orig-ff-{page_idx}-{w_idx}",
-                    "name": widget.field_name or f"field_{page_idx + 1}_{w_idx + 1}",
-                    "kind": kind,
-                    "x": r.x0,
-                    "y": r.y0,
-                    "width": max(14.0, r.width),
-                    "height": max(14.0, r.height),
-                    "value": widget.field_value or "",
-                    "choices": choices,
-                    "fontSize": float(widget.text_fontsize or 12) or 12.0,
-                    "required": bool(widget.field_flags & 2),
-                    "maxLength": int(widget.text_maxlen or 0),
-                    "existing": True,
-                })
-        except Exception:
-            pass
-
-        pages_info.append({
-            "pageNum": page_idx + 1,
-            "originalPageNum": page_idx + 1,
-            "width": w,
-            "height": h,
-            "rotation": page.rotation,
-            "textItems": text_items,
-            "imageItems": image_items,
-            "linkItems": link_items,
-            "formItems": form_items,
+    # 3. Existing links
+    link_items = []
+    for lk_idx, lk in enumerate(page.get_links()):
+        r = lk.get("from")
+        if not r:
+            continue
+        kind = "url"
+        target = lk.get("uri", "")
+        if target.startswith("mailto:"):
+            kind = "email"
+            target = target[7:]
+        elif target.startswith("tel:"):
+            kind = "phone"
+            target = target[4:]
+        elif "page" in lk and lk["page"] is not None:
+            kind = "page"
+            target = str(lk["page"] + 1)
+        link_items.append({
+            "id": f"orig-link-{page_idx}-{lk_idx}",
+            "x": r.x0,
+            "y": r.y0,
+            "width": r.width,
+            "height": r.height,
+            "kind": kind,
+            "target": target,
         })
 
-    # 5. Embedded file attachments
+    # 4. Existing interactive form widgets
+    form_items = []
+    try:
+        for w_idx, widget in enumerate(page.widgets() or []):
+            r = widget.rect
+            ft = widget.field_type
+            kind = "text"
+            if ft == fitz.PDF_WIDGET_TYPE_CHECKBOX:
+                kind = "checkbox"
+            elif ft == fitz.PDF_WIDGET_TYPE_RADIOBUTTON:
+                kind = "radio"
+            elif ft in (fitz.PDF_WIDGET_TYPE_COMBOBOX, fitz.PDF_WIDGET_TYPE_LISTBOX):
+                kind = "dropdown"
+            elif ft == fitz.PDF_WIDGET_TYPE_SIGNATURE:
+                kind = "signature"
+            elif ft == fitz.PDF_WIDGET_TYPE_TEXT and (widget.field_flags & 4096):
+                kind = "textarea"
+            choices = []
+            if widget.choice_values:
+                for c in widget.choice_values:
+                    choices.append(c[0] if isinstance(c, (list, tuple)) else str(c))
+            form_items.append({
+                "id": f"orig-ff-{page_idx}-{w_idx}",
+                "name": widget.field_name or f"field_{page_idx + 1}_{w_idx + 1}",
+                "kind": kind,
+                "x": r.x0,
+                "y": r.y0,
+                "width": max(14.0, r.width),
+                "height": max(14.0, r.height),
+                "value": widget.field_value or "",
+                "choices": choices,
+                "fontSize": float(widget.text_fontsize or 12) or 12.0,
+                "required": bool(widget.field_flags & 2),
+                "maxLength": int(widget.text_maxlen or 0),
+                "existing": True,
+            })
+    except Exception:
+        pass
+
+    return {
+        "pageNum": page_idx + 1,
+        "originalPageNum": page_idx + 1,
+        "width": w,
+        "height": h,
+        "rotation": page.rotation,
+        "metaLoaded": True,
+        "textItems": text_items,
+        "imageItems": image_items,
+        "linkItems": link_items,
+        "formItems": form_items,
+    }
+
+
+def extract_document_metadata(pdf_path: Path) -> Dict[str, Any]:
+    """Fast upload scanner: eager for small PDFs (<=15 pages), instant lazy shells for large PDFs (up to 2,000 pages)."""
+    doc = fitz.open(str(pdf_path))
+    total_pages = len(doc)
+    if total_pages > MAX_PAGES:
+        doc.close()
+        raise ValueError(f"PDF has {total_pages} pages, which exceeds the {MAX_PAGES}-page limit.")
+
+    lazy_mode = total_pages > EAGER_META_THRESHOLD
+    pages_info = []
+    for page_idx in range(total_pages):
+        if lazy_mode:
+            page = doc[page_idx]
+            rect = page.rect
+            pages_info.append({
+                "pageNum": page_idx + 1,
+                "originalPageNum": page_idx + 1,
+                "width": float(rect.width),
+                "height": float(rect.height),
+                "rotation": page.rotation,
+                "metaLoaded": False,
+                "textItems": [],
+                "imageItems": [],
+                "linkItems": [],
+                "formItems": [],
+            })
+        else:
+            pages_info.append(extract_single_page_metadata(doc, page_idx))
+
     attachments = []
     try:
         for name in doc.embfile_names():
@@ -314,6 +532,7 @@ def extract_document_metadata(pdf_path: Path) -> Dict[str, Any]:
     doc.close()
     return {
         "pageCount": len(pages_info),
+        "lazyMode": lazy_mode,
         "pages": pages_info,
         "attachments": attachments,
     }
@@ -341,12 +560,18 @@ async def upload_file(file: Optional[UploadFile] = File(None), url: Optional[str
     else:
         raise HTTPException(status_code=400, detail="Provide a PDF file or URL")
 
+    if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(status_code=400, detail=f"File size exceeds {MAX_UPLOAD_MB} MB limit.")
+
     dest = UPLOADS_DIR / f"{file_id}.pdf"
     dest.write_bytes(data)
 
-    # Validate PDF
+    # Validate PDF & extract lightweight page metadata in worker thread (never blocks event loop)
     try:
-        meta = extract_document_metadata(dest)
+        meta = await asyncio.to_thread(extract_document_metadata, dest)
+    except ValueError as ve:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as exc:
         dest.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=f"Invalid or encrypted PDF file: {exc}")
@@ -385,6 +610,33 @@ async def get_raw_pdf(file_id: str):
     if not entry or not Path(entry["path"]).exists():
         raise HTTPException(status_code=404, detail="File not found")
     return FileResponse(entry["path"], media_type="application/pdf", filename=entry["filename"])
+
+
+@app.get("/api/files/{file_id}/page/{page_num}/meta")
+async def get_page_metadata(file_id: str, page_num: int):
+    """On-demand single-page metadata extraction for Lazy Loading large PDFs."""
+    entry = FILES_DB.get(file_id)
+    if not entry or not Path(entry["path"]).exists():
+        raise HTTPException(status_code=404, detail="File not found")
+    cache_key = (file_id, page_num)
+    if cache_key in PAGE_META_CACHE:
+        return PAGE_META_CACHE[cache_key]
+
+    def _extract():
+        doc = fitz.open(entry["path"])
+        if page_num < 1 or page_num > len(doc):
+            doc.close()
+            raise IndexError("Page out of range")
+        res = extract_single_page_metadata(doc, page_num - 1)
+        doc.close()
+        return res
+
+    try:
+        data = await asyncio.to_thread(_extract)
+    except IndexError:
+        raise HTTPException(status_code=404, detail="Page out of range")
+    PAGE_META_CACHE[cache_key] = data
+    return data
 
 
 @app.get("/api/files/{file_id}/page/{page_num}")
@@ -520,16 +772,17 @@ async def apply_pdf_edits(payload: TaskPayload):
                     r = fitz.Rect(del_img["x"], del_img["y"], del_img["x"] + del_img["width"], del_img["y"] + del_img["height"])
                     page.draw_rect(r, color=None, fill=(1, 1, 1))
 
-        # 2. Redact modified or deleted original text blocks (clean whiteout behind edited text)
+        # 2. Redact modified or deleted original text blocks using their sampled original background color
         redactions_applied = False
         for mod_txt in page_spec.get("modifiedOriginalTexts", []):
             r = fitz.Rect(
-                float(mod_txt["origX"]) - 1,
-                float(mod_txt["origY"]) - 1,
-                float(mod_txt["origX"]) + float(mod_txt["origWidth"]) + 2,
-                float(mod_txt["origY"]) + float(mod_txt["origHeight"]) + 1,
+                float(mod_txt["origX"]) - 0.8,
+                float(mod_txt["origY"]) - 0.8,
+                float(mod_txt["origX"]) + float(mod_txt["origWidth"]) + 1.5,
+                float(mod_txt["origY"]) + float(mod_txt["origHeight"]) + 0.8,
             )
-            page.add_redact_annot(r, fill=(1, 1, 1))
+            bg_fill = hex_to_rgb01(mod_txt.get("bgColor"), (1.0, 1.0, 1.0)) or (1.0, 1.0, 1.0)
+            page.add_redact_annot(r, fill=bg_fill)
             redactions_applied = True
         if redactions_applied:
             page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
@@ -612,7 +865,7 @@ async def apply_pdf_edits(payload: TaskPayload):
             except Exception:
                 pass
 
-        # 7. New & Edited Text Blocks
+        # 7. New & Edited Text Blocks (exact baseline + real system TrueType font when available)
         for txt in page_spec.get("texts", []):
             content = txt.get("text", "")
             if not content or not content.strip():
@@ -620,18 +873,39 @@ async def apply_pdf_edits(payload: TaskPayload):
             x, y = float(txt["x"]), float(txt["y"])
             fs = max(4.0, float(txt.get("fontSize", 12)))
             color = hex_to_rgb01(txt.get("color"), (0, 0, 0))
-            fontname = map_font_name(txt.get("fontFamily", "Helvetica"), bool(txt.get("bold")), bool(txt.get("italic")))
+            ff_name = txt.get("fontFamily", "Helvetica")
+            is_bold = bool(txt.get("bold"))
+            is_italic = bool(txt.get("italic"))
+            fontfile = resolve_system_fontfile(ff_name, is_bold, is_italic)
+            fontname = map_font_name(ff_name, is_bold, is_italic)
             lines = content.splitlines()
-            line_height = fs * 1.25
+            line_height = fs * 1.22
+            first_baseline = float(txt["originY"]) if txt.get("originY") is not None else (y + fs * 0.85)
             for idx, ln in enumerate(lines):
-                baseline_y = y + fs * 0.9 + idx * line_height
-                page.insert_text(
-                    fitz.Point(x, baseline_y),
-                    ln,
-                    fontsize=fs,
-                    fontname=fontname,
-                    color=color,
-                )
+                baseline_y = first_baseline + idx * line_height
+                inserted = False
+                if fontfile:
+                    try:
+                        safe_alias = f"sys_{re.sub(r'[^a-z0-9]', '', ff_name.lower())}_{int(is_bold)}{int(is_italic)}"
+                        page.insert_font(fontname=safe_alias, fontfile=fontfile)
+                        page.insert_text(
+                            fitz.Point(x, baseline_y),
+                            ln,
+                            fontsize=fs,
+                            fontname=safe_alias,
+                            color=color,
+                        )
+                        inserted = True
+                    except Exception:
+                        inserted = False
+                if not inserted:
+                    page.insert_text(
+                        fitz.Point(x, baseline_y),
+                        ln,
+                        fontsize=fs,
+                        fontname=fontname,
+                        color=color,
+                    )
             # If text has an attached hyperlink
             if txt.get("linkUrl"):
                 est_w = max(40.0, float(txt.get("width", len(content) * fs * 0.55)))
@@ -683,6 +957,15 @@ async def apply_pdf_edits(payload: TaskPayload):
                 widget.field_flags |= 2
             if ff.get("maxLength"):
                 widget.text_maxlen = int(ff["maxLength"])
+            if ff.get("combCount") and int(ff["combCount"]) > 0:
+                widget.field_flags |= (1 << 24)  # PDF Comb flag
+                widget.text_maxlen = int(ff["combCount"])
+            align_map = {"left": 0, "center": 1, "right": 2}
+            if ff.get("textAlign") in align_map:
+                try:
+                    widget.text_align = align_map[ff["textAlign"]]
+                except Exception:
+                    pass
 
             if kind == "checkbox":
                 widget.field_type = fitz.PDF_WIDGET_TYPE_CHECKBOX

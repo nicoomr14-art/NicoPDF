@@ -1,0 +1,55 @@
+feature,area,priority,original,clone,notes
+Upload PDF via file picker and drag-and-drop,landing,must,yes,yes,Implemented on landing hero
+Start with a blank A4 PDF document,landing,must,yes,yes,POST /api/files/blank
+Import PDF from Web Address (URL),landing,should,yes,yes,URL modal + backend fetch
+Edit existing PDF text inline on click,text,must,yes,yes,Extracted via PyMuPDF with normalized font family
+Preserve original PDF font family and weight on edit,text,must,yes,yes,Per-span style grouping + metric-compatible web fonts + Windows TrueType export
+Zero vertical alignment shift when clicking to edit text,text,must,yes,yes,Outline instead of border + exact bbox height/line-height + originY baseline on export
+Auto-detect and match non-white text background color,text,must,yes,yes,Perimeter pixel sampling in PyMuPDF + matching redaction fill
+Add new draggable text boxes anywhere on page,text,must,yes,yes,Sequential empty-box move behavior implemented
+Hide dashed edit border after editing (show only on hover),text,must,yes,yes,Transparent outline at rest; dashed outline on hover/editing
+Contextual floating text toolbar (Bold/Italic/Size/Font/Color/Link/Clone/Delete),text,must,yes,yes,Live styling without focus loss
+70-swatch Material Color Picker + Hex + Eyedropper + Transparent,text,must,yes,yes,Shared popover across Text/Shapes/Forms
+More Fonts searchable Google Fonts modal (1900+ fonts),text,could,yes,no,Currently 32 built-in fonts in select dropdown
+Find & Replace modal (Match case / Include links / Find / Replace / Replace all),text,must,yes,yes,Works across original and new text blocks
+Create clickable link hotspots (URL / Email / Phone / Internal page),links,must,yes,yes,Drag rect + Link Properties modal + PyMuPDF LINK_URI/LINK_GOTO
+Edit and delete existing PDF links,links,should,yes,yes,Extracted from page.get_links()
+Repeatable form symbols (X-mark / Checkmark / Black dot),forms,must,yes,yes,Canvas PNG symbols placed on click
+Add interactive AcroForm fields (Text / Multiline / Dropdown / Radio / Checkbox / Signature box),forms,must,yes,yes,Compiled as real PyMuPDF widgets
+Auto-detect static PDF form fields,forms,should,yes,yes,POST /api/files/{id}/detect-fields via PDF drawings
+Toggle Form Edit mode vs Fill mode,forms,must,yes,yes,Switch in Forms dropdown
+Form field contextual toolbar (Border/Bg/Font size/Props/Clone/Delete),forms,must,yes,yes,Implemented
+Form field text alignment (Left / Center / Right),forms,should,yes,yes,L/C/R buttons on form contextual toolbar + PyMuPDF text_align export
+Form field comb option (Divide into N boxes),forms,could,yes,yes,Comb box count in Field Properties modal + PDF comb flag export
+Change Tab Order modal (Sort by rows / Sort by columns / custom reorder),forms,should,yes,yes,Implemented with up/down reorder buttons
+Upload and place images (JPG/PNG/GIF/BMP/WebP),images,must,yes,yes,Saved list + drag + corner resize
+Delete existing embedded PDF images,images,should,yes,yes,Highlights page.get_image_info xrefs + page.delete_image
+Create custom Stamp modal (Subject / Author / 5 date formats / 7 colors / SVG preview),images,must,yes,yes,Rasterized to PNG + saved in Images dropdown
+Image/Signature contextual toolbar (Rotate / Duplicate / Repeat on all pages / Delete),images,must,yes,yes,Implemented
+Create Signature modal — Type tab (handwriting fonts + ink colors),sign,must,yes,yes,10 handwriting fonts + 5 ink colors
+Create Signature modal — Draw tab (mouse/touch canvas + Clear),sign,must,yes,yes,HTML5 canvas drawing
+Create Signature modal — Upload Image tab,sign,must,yes,yes,File upload + preview
+Create Signature modal — Camera capture tab,sign,could,yes,yes,getUserMedia webcam capture
+Whiteout tool (drag opaque cover rectangle),whiteout,must,yes,yes,Editable fill/border via shape contextual toolbar
+Show/hide annotations toggle,annotate,should,yes,yes,Toggle in Annotate dropdown
+Text Highlight / Underline / Strikeout with color presets,annotate,must,yes,yes,Click existing PDF text spans to snap directly OR drag free region
+Freehand Highlight (translucent) and Freehand Draw strokes,annotate,must,yes,yes,Smooth SVG polylines + PyMuPDF vector strokes
+Sticky Comments pins on page + Comments side drawer,annotate,must,yes,yes,Compiled as real PDF Text annotations
+Vector Shapes (Ellipse / Rectangle / Line / Arrow),shapes,must,yes,yes,SVG lines/arrows + DOM rects/ellipses + PyMuPDF vector export
+Black "Press ESC to cancel" active mode banner,shapes,should,yes,yes,Shown during placement modes; ESC clears active tool & empty boxes
+Selective non-linear Undo Changes modal (checkboxes + timestamps + page numbers),undo,must,yes,yes,Revert selected changes in any order
+Insert blank page before/between/after any page,pages,must,yes,yes,"Insert page here" dividers
+Per-page controls (Delete page / Zoom in / Zoom out / Rotate left / Rotate right),pages,must,yes,yes,Per-page bar above every page
+Right-side Navigator drawer (page jump + thumbnails),pages,must,yes,yes,Live thumbnail jump
+Right-side Attachments drawer (list / upload / remove embedded PDF files),pages,should,yes,yes,Compiled via PyMuPDF embfile_add
+Live PDF.js high-DPI vector page rendering (instead of static PNG),rendering,should,yes,yes,Live PDF.js HiDPI canvas rendering with graceful PNG fallback
+Alignment snap guides when dragging overlays,ux,could,yes,yes,Page center X/Y snap + dashed guide lines in guidesLayer
+Apply changes -> Real PDF compilation & Results screen (Rename / Download / Print / Live Preview / Back to editing),export,must,yes,yes,Full POST /api/tasks + inline PDF iframe preview
+Drag-and-drop page reordering in Navigator,pages,could,yes,yes,Up/Down page reorder controls in Navigator drawer with Undo support
+Mobile/responsive toolbar layout,ux,should,yes,yes,Responsive flex-wrap toolbar + unified pointer/touch drag & resize
+Edit/preserve multi-span mixed-style single text lines,text,should,yes,yes,Consecutive spans merged only when style & horizontal spacing match
+Dropbox / Google Drive / OneDrive cloud pickers,integrations,could,yes,skip,Requires third-party OAuth apps & hosted credentials
+Publish form publicly via hosted Google Drive link,integrations,could,yes,skip,Requires Sejda-hosted public sharing service
+Sejda Desktop offline native app,platform,could,yes,skip,Separate packaged desktop product
+Paid quota limits & subscription billing (3 tasks/hr free tier),billing,could,yes,skip,NicoPDF is local and unlimited by design
+30+ separate standalone PDF tools (OCR / PDF-to-Word / Compress routes),other_tools,could,yes,skip,Outside the /pdf-editor slice
